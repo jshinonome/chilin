@@ -1,6 +1,6 @@
 {
-  "name": "@jo.shinonome/chilin",
-  "version": "1.0.0",
+  "name": "chilin",
+  "version": "0.8.0",
   "description": "javascript interface for chilin",
   "keywords": [
     "chili"
