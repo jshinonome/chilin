@@ -34,7 +34,11 @@ chili.connect((err) => {
 
 ```javascript
 const { ChiliConnection } = require("chilin");
-const chili = new ChiliConnection({ port: 1800, user: "user", password: "password" });
+const chili = new ChiliConnection({
+  port: 1800,
+  user: "user",
+  password: "password",
+});
 chili.connect((err) => {
   if (err) throw err;
   console.log("connected");
@@ -98,37 +102,68 @@ chili.close(() => {
 });
 ```
 
-## Date Types
+## Data Types
 
 ### Deserialization
 
-Deserialization of long and timestamp can be controlled by ChiliConnection arguments `useBigInt` and `includeNanosecond`.
+Deserialization of i64/u64 and timestamp can be controlled by ChiliConnection arguments `useBigInt` and `includeNanosecond`.
 
-| chili type    | javascript type                                    |
-| --------- | -------------------------------------------------- |
-| boolean   | Boolean                                            |
-| u8        | Number                                             |
-| i16       | Number                                             |
-| i32       | Number                                             |
-| i64       | if useBigInt is true then BigInt else Number       |
-| f32       | Number                                             |
-| f64       | Number                                             |
-| symbol    | String                                             |
-| timestamp | if includeNanosecond is true then Date else String |
-| date      | Date                                               |
-| datetime  | Date                                               |
-| duration  | String                                             |
-| time      | String                                             |
-| dict      | Map                                                |
-| list      | Array                                              |
-| dataframe | Table                                              |
-| function  | String                                             |
+#### Atom
+
+| chili type | javascript type                                    |
+| ---------- | -------------------------------------------------- |
+| boolean    | Boolean                                            |
+| u8         | Number                                             |
+| i16        | Number                                             |
+| i32        | Number                                             |
+| i64        | if useBigInt is true then BigInt else Number       |
+| f32        | Number                                             |
+| f64        | Number                                             |
+| string     | String                                             |
+| symbol     | String                                             |
+| date       | Date                                               |
+| time       | String                                             |
+| datetime   | Date                                               |
+| timestamp  | if includeNanosecond is true then String else Date |
+| duration   | String                                             |
+| function   | String                                             |
+
+#### Series (Vector)
+
+| chili type  | javascript type                                        |
+| ----------- | ------------------------------------------------------ |
+| boolean     | boolean[]                                              |
+| u8          | number[]                                               |
+| i8          | number[]                                               |
+| i16         | number[]                                               |
+| u16         | number[]                                               |
+| i32         | number[]                                               |
+| u32         | number[]                                               |
+| i64         | if useBigInt is true then bigint[] else number[]       |
+| u64         | if useBigInt is true then bigint[] else number[]       |
+| f32         | number[]                                               |
+| f64         | number[]                                               |
+| date        | Date[]                                                 |
+| time        | string[]                                               |
+| datetime    | Date[]                                                 |
+| timestamp   | if includeNanosecond is true then string[] else Date[] |
+| duration    | string[]                                               |
+| string      | string[]                                               |
+| categorical | string[]                                               |
+
+#### Collection
+
+| chili type | javascript type |
+| ---------- | --------------- |
+| list       | Array           |
+| dict       | Map             |
+| dataframe  | Table           |
 
 ### Serialization
 
 #### Atom
 
-| javascript type | chili type                           |
+| javascript type | chili type                       |
 | --------------- | -------------------------------- |
 | Boolean         | boolean                          |
 | BigInt          | i64                              |
@@ -139,8 +174,8 @@ Deserialization of long and timestamp can be controlled by ChiliConnection argum
 
 #### Collection
 
-| javascript type     | chili type    |
-| ------------------- | --------- |
-| Array               | list      |
-| Table(apache-arrow) | dataframe |
-| Map or Object       | dict      |
+| javascript type     | chili type |
+| ------------------- | ---------- |
+| Array               | list       |
+| Table(apache-arrow) | dataframe  |
+| Map or Object       | dict       |
