@@ -1,19 +1,23 @@
 {
   "name": "chilin",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "javascript interface for chilin",
   "keywords": [
     "chili"
   ],
   "main": "chilin.min.js",
   "types": "index.d.ts",
+  "files": [
+    "chilin.min.js",
+    "index.d.ts"
+  ],
   "scripts": {
-    "test": "jest --testPathPatterns=ipc",
+    "test": "jest --roots ./test",
     "integration": "jest --testPathPatterns=integration",
     "babel": "babel src -d dist",
-    "typed": "npx tsc",
-    "clean": "rm -f ./*.d.ts chilin*",
-    "build": "yarn test && yarn clean ; yarn typed && rollup --config && yarn pack"
+    "typed": "tsc",
+    "clean": "rm -f index.d.ts ipc.d.ts transport.d.ts chilin.min.js",
+    "build": "npm test && npm run typed && rollup --config && npm pack"
   },
   "author": "Jo Shinonome",
   "repository": {
@@ -21,13 +25,15 @@
     "url": "https://github.com/jshinonome/chilin"
   },
   "license": "Apache-2.0",
+  "dependencies": {
+    "@types/node": "^25.6.2",
+    "apache-arrow": "^21.1.0"
+  },
   "devDependencies": {
     "@babel/core": "^7.29.0",
     "@babel/preset-env": "^7.29.5",
     "@rollup/plugin-babel": "^7.0.0",
     "@rollup/plugin-terser": "^1.0.0",
-    "@types/node": "^25.6.2",
-    "apache-arrow": "^21.1.0",
     "babel-jest": "^30.4.1",
     "eslint": "^10.3.0",
     "eslint-plugin-jest": "^29.15.2",

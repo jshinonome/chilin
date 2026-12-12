@@ -1,24 +1,37 @@
+/// <reference types="node" preserve="true" />
 import { Buffer } from 'buffer';
 import { EventEmitter } from 'events';
 import net from 'net';
 import tls from 'tls';
 import IPC from './ipc';
+import { encodeMessage, FrameReader, WriteQueue } from './transport';
+
+/**
+ * @callback errorHandler
+ * @param {Error|null} err
+ */
+
+/**
+ * @callback queryHandler
+ * @param {Error|null} err
+ * @param {any} res
+ */
 
 export class ChiliConnection extends EventEmitter {
   /**
- * @constructs socketArgs
- * @param  {Object}    socketArgs
- * @param  {string}    [socketArgs.host]
- * @param  {number}    socketArgs.port
- * @param  {string}    [socketArgs.user]
- * @param  {string}    [socketArgs.password]
- * @param  {boolean}   [socketArgs.useBigInt]
- * @param  {boolean}   [socketArgs.enableTLS]
- * @param  {boolean}   [socketArgs.socketTimeout]
- * @param  {boolean}   [socketArgs.socketNoDelay]
- * @param  {boolean}   [socketArgs.includeNanosecond]
- * @param  {boolean}   [socketArgs.dateToMillisecond]
- */
+   * @param {Object} socketArgs
+   * @param {string} [socketArgs.host]
+   * @param {number} socketArgs.port
+   * @param {string} [socketArgs.user]
+   * @param {string} [socketArgs.password]
+   * @param {boolean} [socketArgs.useBigInt]
+   * @param {boolean} [socketArgs.useTLS]
+   * @param {boolean} [socketArgs.enableTLS] Alias for useTLS.
+   * @param {number} [socketArgs.socketTimeout] Idle timeout in milliseconds, or 0 to disable.
+   * @param {boolean} [socketArgs.socketNoDelay]
+   * @param {boolean} [socketArgs.includeNanosecond]
+   * @param {boolean} [socketArgs.dateToMillisecond]
+   */
   constructor(socketArgs) {
     super();
     this.socketArgs = socketArgs;
@@ -29,209 +42,161 @@ export class ChiliConnection extends EventEmitter {
     this.useBigInt = socketArgs.useBigInt ?? false;
     /** @type {net.Socket|tls.TLSSocket|null} */
     this.socket = null;
-    /** @type {function[]} */
+    /** @private */
+    this.connectingSocket = null;
+    /** @private */
+    this.reader = new FrameReader();
+    /** @private */
+    this.writer = null;
+    /** @type {queryHandler[]} */
     this.callbacks = [];
     this.socketTimeout = socketArgs.socketTimeout ?? 0;
+    if (!Number.isFinite(this.socketTimeout) || this.socketTimeout < 0) {
+      throw new TypeError('socketTimeout must be a non-negative number of milliseconds');
+    }
     this.socketNoDelay = socketArgs.socketNoDelay ?? true;
-    this.msgBuffer = Buffer.alloc(0);
-    this.msgLength = 0;
-    this.enableTLS = socketArgs.enableTLS ?? false;
+    this.enableTLS = socketArgs.useTLS ?? socketArgs.enableTLS ?? false;
     this.includeNanosecond = socketArgs.includeNanosecond ?? false;
     this.dateToMillisecond = socketArgs.dateToMillisecond ?? false;
   }
 
   setSocket(socket) {
+    const callbacks = [];
+    const writer = new WriteQueue(socket);
     this.socket = socket;
-    this.socket.setNoDelay(this.socketNoDelay);
-    this.socket.setTimeout(this.socketTimeout);
-    this.socket.on('end', () => this.emit('end'));
-    this.socket.on('timeout', () => this.emit('timeout'));
-    this.socket.on('error', err => this.emit('error', err));
-    this.socket.on('close', err => this.emit('close', err));
-    this.socket.on('data', buffer => this.incomingMsgHandler(buffer));
+    this.callbacks = callbacks;
+    this.reader = new FrameReader();
+    this.writer = writer;
+    socket.setNoDelay(this.socketNoDelay);
+    socket.setTimeout(this.socketTimeout);
+    socket.on('end', () => {
+      if (socket === this.socket) this.emit('end');
+    });
+    socket.on('timeout', () => {
+      if (socket === this.socket) this.emit('timeout');
+    });
+    socket.on('error', err => {
+      if (socket === this.socket) this.emit('error', err);
+    });
+    socket.on('data', buffer => {
+      if (socket === this.socket) this.incomingMsgHandler(buffer);
+    });
+    socket.once('close', hadError => {
+      // The next connection may already be active when this event arrives.
+      if (socket === this.socket) {
+        this.socket = null;
+        this.writer = null;
+        this.reader = new FrameReader();
+        this.emit('close', hadError);
+      }
+      const error = writer.failure ?? new Error('LOST_CONNECTION');
+      writer.cancel(error);
+      for (const cb of callbacks.splice(0)) cb(error, null);
+    });
   }
 
   auth(socket, callback) {
-    const userPw = `${this.user}:${this.password}`;
-    const n = Buffer.byteLength(userPw, 'ascii');
-    const b = Buffer.alloc(n + 2);
-    b.write(userPw, 0, n, 'ascii');
-    b.writeUInt8(0x9, n);
-    b.writeUInt8(0x0, n + 1);
-    socket.write(b);
-    socket.once('data', (buffer) => {
-      if (buffer.length === 1) {
-        if (buffer[0] >= 9) {
-          socket.removeAllListeners('close');
-          socket.removeAllListeners('error');
-          // reset callbacks
-          this.callbacks = [];
-          this.setSocket(socket);
-          callback(null);
-          // send error to all existing callbacks
-          socket.on('close', () => {
-            this.callbacks.forEach(cb => cb(new Error('LOST_CONNECTION'), null));
-            this.callbacks = [];
-          });
-        } else {
-          callback(new Error('UNSUPPORTED_IPC_VERSION<=' + buffer[0]));
-        }
-      } else {
+    const credentials = Buffer.from(`${this.user}:${this.password}\x09\x00`, 'ascii');
+    socket.once('data', buffer => {
+      if (buffer.length !== 1) {
         callback(new Error('INVALID_AUTH_RESPONSE'));
+      } else if (buffer[0] < 9) {
+        callback(new Error('UNSUPPORTED_IPC_VERSION<=' + buffer[0]));
+      } else {
+        callback(null);
+      }
+    });
+    socket.write(credentials);
+  }
+
+  /** @param {errorHandler} callback */
+  connect(callback) {
+    if (this.user === '') this.user = process.env.USER ?? '';
+    const previous = this.socket ?? this.connectingSocket;
+    const { host, port } = this;
+    const onConnect = () => {
+      if (socket === this.connectingSocket) this.auth(socket, finish);
+    };
+    const socket = this.enableTLS
+      ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: true }, onConnect)
+      : net.connect(port, host, onConnect);
+
+    let settled = false;
+    const onClose = () => finish(new Error('ERR_CONNECTION_CLOSED - Wrong Credentials?'));
+    const finish = err => {
+      if (settled) return;
+      settled = true;
+      socket.removeListener('close', onClose);
+      socket.removeListener('error', finish);
+      if (socket !== this.connectingSocket) {
+        err = new Error('LOST_CONNECTION');
+      } else {
+        this.connectingSocket = null;
+      }
+      if (err) socket.destroy();
+      else this.setSocket(socket);
+      callback(err);
+    };
+    socket.once('error', finish);
+    socket.once('close', onClose);
+    this.connectingSocket = socket;
+    this.socket = null;
+    this.writer = null;
+    if (previous) {
+      this.reader = new FrameReader();
+      this.callbacks = [];
+      previous.destroy();
+    }
+  }
+
+  /** @param {function()} [callback] */
+  close(callback) {
+    const socket = this.socket ?? this.connectingSocket;
+    if (!socket) {
+      if (callback) process.nextTick(callback);
+      return;
+    }
+    if (callback) socket.once('close', () => callback());
+    if (this.writer) this.writer.end();
+    else socket.destroy();
+  }
+
+  /** @private */
+  getWriter() {
+    if (!this.socket || this.socket.destroyed || this.socket.writableEnded) return null;
+    this.writer ??= new WriteQueue(this.socket);
+    return this.writer.ending ? null : this.writer;
+  }
+
+  /** @param {Buffer} buffer */
+  incomingMsgHandler(buffer) {
+    const reader = this.reader;
+    reader.push(buffer, frame => {
+      // A callback can reconnect while there are still frames in this chunk.
+      if (reader !== this.reader) return;
+      const type = frame[1];
+      if (type === 1) {
+        this.getWriter()?.send([IPC.ACK]);
+        return;
+      }
+      let result;
+      let error = null;
+      try {
+        result = IPC.deserialize(frame, this.useBigInt, this.includeNanosecond);
+        if (result instanceof Error) error = result;
+      } catch (err) {
+        error = err;
+      }
+      if (type === 2) {
+        const callback = this.callbacks.shift();
+        if (callback) callback(error, error ? null : result);
+      } else if (type === 0 && Array.isArray(result) && result[0] === 'upd') {
+        this.emit('upd', result[1], result[2]);
       }
     });
   }
 
   /**
-   *
-   * @callback errorHandler
-   * @param {Error} err
-   */
-
-  /**
-   *
-   * @param {errorHandler} callback
-   */
-  connect(callback) {
-    if (this.user === '') {
-      this.user = process.env.USER;
-    }
-    if (this.socket) {
-      this.socket.end();
-    }
-    let socket;
-    const connectListener = () => {
-      // won't hit connection refused, remove error listener
-      socket.removeAllListeners('error');
-      socket.once('close', () => {
-        socket.end();
-        callback(new Error('ERR_CONNECTION_CLOSED - Wrong Credentials?'));
-      });
-      // connection reset by peer
-      socket.once('error', err => {
-        socket.end();
-        callback(err);
-      });
-      this.auth(socket, callback);
-    };
-
-    if (this.enableTLS) {
-      socket = tls.connect(this.port, this.host, { rejectUnauthorized: false }, connectListener);
-    } else {
-      socket = net.connect(this.port, this.host, connectListener);
-    }
-    // connection refused
-    socket.once('error', err => callback(err));
-  }
-
-  /**
-   *
-   * @param {function()} [callback]
-   */
-  close(callback) {
-    this.socket.once('close', () => { if (callback) callback(); });
-    this.socket.end();
-  }
-
-  /**
-   *
-   * @param {Buffer} buffer
-   */
-  incomingMsgHandler(buffer) {
-    if (this.msgBuffer.length > 16) {
-      // append to existing buffer, msgBuffer is allocated to the full length of the message
-      buffer.copy(this.msgBuffer, this.msgLength);
-      this.msgLength += buffer.length;
-    } else if (this.msgBuffer.length === 0 && buffer.length >= 16) {
-      const length = 16 + Number(buffer.readBigUInt64LE(8));
-      if (length > buffer.length) {
-        this.msgBuffer = Buffer.alloc(length);
-        buffer.copy(this.msgBuffer);
-        this.msgLength = buffer.length;
-        // there is not enough data for deserialization
-        return;
-      } else {
-        // length <= buffer.length
-        this.msgBuffer = buffer.subarray(0, length);
-        this.msgLength = buffer.length;
-      }
-    } else if (this.msgBuffer.length + buffer.length >= 16) {
-      this.msgLength = this.msgBuffer.length + buffer.length;
-      const header = Buffer.alloc(16);
-      this.msgBuffer.copy(header);
-      const originalLength = this.msgBuffer.length;
-      buffer.copy(header, originalLength);
-      const length = 16 + Number(header.readBigUInt64LE(8));
-      this.msgBuffer = Buffer.alloc(length);
-      header.copy(this.msgBuffer);
-      buffer.copy(this.msgBuffer, 16 - originalLength);
-    } else {
-      // overall length < 16
-      const buf = Buffer.alloc(this.msgBuffer.length + buffer.length);
-      this.msgBuffer.copy(buf);
-      buffer.copy(buf, this.msgBuffer.length);
-      this.msgBuffer = buf;
-      this.msgLength = buf.length;
-    }
-
-    // console.log(this.msgBuffer.length, this.msgLength);
-    // console.log(this.msgBuffer);
-    // console.log(buffer);
-
-    if (this.msgBuffer.length > 16 && this.msgLength >= this.msgBuffer.length) {
-      let obj, err;
-      try {
-        obj = IPC.deserialize(this.msgBuffer, this.useBigInt, this.includeNanosecond);
-        err = null;
-      } catch (e) {
-        obj = null;
-        err = e;
-      }
-      if (this.msgBuffer.readUInt8(1) === 2) {
-        // response(2) msg
-        this.callbacks.shift()(err, obj);
-      } else if (this.msgBuffer.readUInt8(1) === 0) {
-        // async msg(0), no need ack
-        if (!err && Array.isArray(obj) && obj[0] === 'upd') {
-          this.emit('upd', obj);
-        }
-      } else {
-        // disregard sync msg(1), as this is not a q process
-        // ack msg
-        this.socket.write(IPC.ACK);
-      }
-
-      if (this.msgLength > this.msgBuffer.length) {
-        const subBuf = buffer.subarray(buffer.length + this.msgBuffer.length - this.msgLength);
-        if (subBuf.length >= 16) {
-          const length = 16 + Number(subBuf.readBigUInt64LE(8));
-          if (length > subBuf.length) {
-            const buf = Buffer.alloc(length);
-            subBuf.copy(buf);
-            this.msgBuffer = buf;
-          } else {
-            this.msgBuffer = subBuf;
-          }
-        } else {
-          this.msgBuffer = subBuf;
-        }
-        this.msgLength = subBuf.length;
-      } else {
-        this.msgBuffer = Buffer.alloc(0);
-        this.msgLength = 0;
-      }
-    }
-  }
-
-  /**
-   *
-   * @callback queryHandler
-   * @param {Error} err
-   * @param {any} res
-   */
-
-  /**
-   *
    * @param {string|Array} param
    * @param {queryHandler} callback
    */
@@ -239,48 +204,32 @@ export class ChiliConnection extends EventEmitter {
     if (typeof callback !== 'function') {
       throw new Error('Expecting a callback function as last param');
     }
-
-    // null or empty list of param
-    if (!param || (Array.isArray(param) && param.length === 0)) {
-      this.callbacks.push(callback);
-    } else {
-      const buffers = IPC.serialize(param);
-      let length = buffers.reduce((acc, curr) => acc + curr.length, 0);
-      let header = Buffer.alloc(16);
-      header.writeUInt8(0x1, 0);
-      header.writeUInt8(0x1, 1);
-      header.writeBigUInt64LE(BigInt(length), 8);
-      this.callbacks.push(callback);
-      try {
-        this.socket.write(header);
-        let allWritten = buffers.map(buffer => this.socket.write(buffer)).every(Boolean);
-        if (!allWritten) {
-          this.callbacks.pop()(new Error('LOST_CONNECTION'), null);
-        }
-      } catch (e) {
-        this.callbacks.pop()(e, null);
-      }
+    if ((!Array.isArray(param) && typeof param !== 'string') || !param.length) {
+      callback(new TypeError('Expected a non-empty query or function call'), null);
+      return;
     }
+    const writer = this.getWriter();
+    if (!writer) {
+      callback(new Error('LOST_CONNECTION'), null);
+      return;
+    }
+    const parts = encodeMessage(IPC.serialize(param), 1);
+    this.callbacks.push(callback);
+    writer.send(parts);
   }
 
   /**
-   *
    * @param {string|Array} param
    * @param {errorHandler} [callback]
    */
   asyn(param, callback) {
-    const buffers = IPC.serialize(param);
-    let length = buffers.reduce((acc, curr) => acc + curr.length, 0);
-    let header = Buffer.alloc(16);
-    header.writeUInt8(0x1, 0);
-    header.writeBigUInt64LE(BigInt(length), 8);
-    let lastBuffer = buffers.pop();
-    this.socket.write(header);
-    buffers.forEach(buffer => this.socket.write(buffer));
-    if (callback) {
-      this.socket.write(lastBuffer, callback);
-    } else {
-      this.socket.write(lastBuffer);
+    const writer = this.getWriter();
+    if (!writer) {
+      const error = new Error('LOST_CONNECTION');
+      if (callback) callback(error);
+      else throw error;
+      return;
     }
+    writer.send(encodeMessage(IPC.serialize(param), 0), callback);
   }
 }

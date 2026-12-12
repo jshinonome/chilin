@@ -2,7 +2,7 @@
 
 [![](https://img.shields.io/npm/dm/chilin?labelColor=4a148c&color=9c27b0&style=flat)](https://www.npmjs.com/package/chilin)
 
-A javascript Node.js package to interface with chilin.
+A Node.js client for Chili.
 
 ## Quick Start
 
@@ -19,6 +19,10 @@ chili.connect((err) => {
 ```
 
 ### Connect to a TLS-protected chili Process
+
+Set `useTLS` to enable TLS with certificate and hostname verification. The
+legacy option `enableTLS` is also supported. If both are provided, `useTLS`
+takes precedence. Use a hostname that matches the server certificate.
 
 ```javascript
 const { ChiliConnection } = require("chilin");
@@ -48,8 +52,11 @@ chili.connect((err) => {
 
 ### Send a Sync Query
 
+Run queries after `connect` succeeds. Each `sync` callback receives
+`(err, result)`. A server error or an empty query calls it with `(err, null)`.
+
 ```javascript
-chili.sync("sum range 10", (err, res) => {
+chili.sync("sum(range(10))", (err, res) => {
   if (err) throw err;
   console.log("result: ", res);
   // result: 45
@@ -69,7 +76,7 @@ chili.sync(["+", 3, 8], (err, res) => {
 ### Send an Async Query
 
 ```javascript
-chili.asyn("show 99", (err) => {
+chili.asyn("show(99)", (err) => {
   if (err) throw err;
 });
 ```
@@ -84,12 +91,15 @@ chili.asyn(["show", 99], (err) => {
 
 ### Subscribe
 
+The server can publish `["upd", table, data]` to trigger the `upd` event.
+The subscription function and its parameters depend on your server.
+
 ```javascript
 chili.on("upd", (table, data) => {
   console.log(table, data);
 });
 
-chili.sync("sub[`trade`quote]", (err, _res) => {
+chili.sync(["sub", ["trade", "quote"]], (err, _res) => {
   if (err) throw err;
 });
 ```
@@ -101,6 +111,20 @@ chili.close(() => {
   console.log("closed");
 });
 ```
+
+The optional `socketTimeout` connection setting is an idle timeout in
+milliseconds. The default of `0` disables it. Listen for the `timeout` event
+and call `close()` if you want to disconnect an idle client.
+
+## Development
+
+- `npm test` runs the unit tests for the codec and connection.
+- `npm run integration` starts a temporary local `chili` process and tests
+  live queries. Install the latest runtime in a Python virtual environment with
+  `python -m pip install --upgrade chili-pie`. The suite passed with `chili-pie`
+  0.11.13. Set `CHILI_BIN` to select another path to the executable.
+- `npm run build` runs the unit tests, generates TypeScript declarations,
+  builds the CommonJS bundle and creates an npm tarball.
 
 ## Data Types
 

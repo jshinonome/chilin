@@ -397,3 +397,41 @@ test('deserialize series string', () => {
   const msg = Buffer.concat([header, v8]);
   expect(IPC.deserialize(msg)).toStrictEqual(['ab', 'c']);
 });
+
+function series64(type, values) {
+  const msg = Buffer.alloc(40 + 8 * values.length);
+  msg[0] = 1;
+  msg.writeBigUInt64LE(BigInt(msg.length - 16), 8);
+  msg[16] = type;
+  msg.writeBigUInt64LE(BigInt(msg.length - 32), 24);
+  msg.writeBigUInt64LE(BigInt(values.length), 32);
+  values.forEach((value, i) => msg.writeBigUInt64LE(BigInt.asUintN(64, value), 40 + i * 8));
+  return msg;
+}
+
+test('u64 series preserves values above the signed range', () => {
+  const values = [0n, 0x8000000000000000n, 0xffffffffffffffffn];
+  const msg = series64(18, values);
+  expect(IPC.deserialize(msg, true)).toStrictEqual(values);
+  expect(IPC.deserialize(msg)).toStrictEqual(values.map(Number));
+  expect(IPC.deserialize(series64(5, [-1n]), true)).toStrictEqual([-1n]);
+});
+
+test('pre-epoch timestamps use the preceding millisecond for atoms and series', () => {
+  const values = [-1n, -1000000n, -1000001n];
+  const strings = [
+    '1969-12-31T23:59:59.999999999',
+    '1969-12-31T23:59:59.999000000',
+    '1969-12-31T23:59:59.998999999',
+  ];
+  const dates = [new Date(-1), new Date(-1), new Date(-2)];
+  const series = series64(9, values);
+  expect(IPC.deserialize(series)).toStrictEqual(dates);
+  expect(IPC.deserialize(series, false, true)).toStrictEqual(strings);
+  values.forEach((value, i) => {
+    const atom = Buffer.from(s(value), 'hex');
+    atom[16] = 247;
+    expect(IPC.deserialize(atom)).toStrictEqual(dates[i]);
+    expect(IPC.deserialize(atom, false, true)).toBe(strings[i]);
+  });
+});

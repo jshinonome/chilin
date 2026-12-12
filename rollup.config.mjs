@@ -10,6 +10,7 @@ import terser from '@rollup/plugin-terser';
 
 export default {
   input: 'src/index.js',
+  external: ['buffer', 'events', 'net', 'tls', 'apache-arrow'],
   output: {
     file: 'chilin.min.js',
     format: 'cjs',

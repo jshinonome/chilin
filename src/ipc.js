@@ -37,6 +37,14 @@ function bigIntToTime(ns) {
   return [hh, mm, ss].map(val => String(val).padStart(2, '0')).join(':') + '.' + String(SSS).padStart(9, '0');
 }
 
+function timestampFromNs(ns, includeNanosecond) {
+  // BigInt division truncates toward zero. Use the millisecond containing ns.
+  const remainder = (ns % 1000000n + 1000000n) % 1000000n;
+  const date = new Date(Number((ns - remainder) / 1000000n));
+  if (!includeNanosecond) return date;
+  return date.toISOString().slice(0, -1) + String(remainder).padStart(6, '0');
+}
+
 /**
  *
  * @param {Buffer} buffer
@@ -92,12 +100,7 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
         } else if (cType === 248) {
           return new Date(Number(bigI64));
         } else if (cType === 247) {
-          let timestamp = new Date(Number(bigI64 / 1000000n));
-          if (includeNanosecond) {
-            return timestamp.toISOString().slice(0, -1) + String(bigI64 % 1000000n).padStart(6, '0');
-          } else {
-            return timestamp;
-          }
+          return timestampFromNs(bigI64, includeNanosecond);
         } else {
           return bigintToDuration(bigI64);
         }
@@ -228,25 +231,18 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
         offset += 8;
         let arr = new Array(length);
         for (let i = 0; i < length; i++) {
-          let val = buffer.readBigInt64LE(offset + i * 8);
-          if (cType === 5) {
+          const pos = offset + i * 8;
+          const val = cType === 18 ? buffer.readBigUInt64LE(pos) : buffer.readBigInt64LE(pos);
+          if (cType === 5 || cType === 18) {
             arr[i] = useBigInt ? val : Number(val);
           } else if (cType === 7) {
             arr[i] = bigIntToTime(val);
           } else if (cType === 8) {
             arr[i] = new Date(Number(val));
           } else if (cType === 9) {
-            let timestamp = new Date(Number(val / 1000000n));
-            if (includeNanosecond) {
-              arr[i] = timestamp.toISOString().slice(0, -1) + String(val % 1000000n).padStart(6, '0');
-            } else {
-              arr[i] = timestamp;
-            }
-          } else if (cType === 10) {
-            arr[i] = bigintToDuration(val);
+            arr[i] = timestampFromNs(val, includeNanosecond);
           } else {
-            // UInt64 (18)
-            arr[i] = useBigInt ? val : Number(val);
+            arr[i] = bigintToDuration(val);
           }
         }
         offset += byteLen - 8;
