@@ -17,7 +17,7 @@
     "lint": "eslint src test integration rollup.config.mjs eslint.config.mjs",
     "babel": "babel src -d dist",
     "typed": "tsc",
-    "clean": "rm -f index.d.ts ipc.d.ts transport.d.ts chilin.min.js",
+    "clean": "rm -f index.d.ts ipc.d.ts rows.d.ts transport.d.ts chilin.min.js",
     "build": "npm test && npm run typed && rollup --config && npm pack"
   },
   "author": "Jo Shinonome",
@@ -37,7 +37,6 @@
     "@eslint/js": "^10.0.1",
     "@rollup/plugin-terser": "^1.1.0",
     "eslint": "^10.17.0",
-    "esm": "^3.2.25",
     "globals": "^17.15.0",
     "rollup": "^4.70.2",
     "typescript": "^7.0.2",

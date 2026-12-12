@@ -8,7 +8,9 @@ import IPC from '../src/ipc';
 function fakeSocket() {
   const socket = new EventEmitter();
   socket.setNoDelay = vi.fn();
-  socket.setTimeout = vi.fn();
+  socket.setTimeout = vi.fn((ms, callback) => {
+    if (ms && callback) socket.once('timeout', callback);
+  });
   socket.write = vi.fn((part, callback) => {
     if (callback) callback(null);
     return true;
@@ -86,6 +88,18 @@ test('query errors use the first callback argument without consuming the next re
   error[16] = 128;
   socket.emit('data', Buffer.concat([error, frame(42)]));
   expect(reply.mock.calls).toEqual([[new Error('unknown column'), null], [null, 42]]);
+});
+
+test('dateToMillisecond applies to query replies and subscription updates', () => {
+  const { client, socket } = connected({ dateToMillisecond: true });
+  const reply = vi.fn();
+  const update = vi.fn();
+  client.on('upd', update);
+  client.sync('query', reply);
+  socket.emit('data', frame(new Date(123)));
+  socket.emit('data', frame(['upd', 'trade', { time: new Date(-1) }], 0));
+  expect(reply.mock.calls).toEqual([[null, 123]]);
+  expect(update.mock.calls).toEqual([['trade', new Map([['time', -1]])]]);
 });
 
 test.each([[''], [[]], [null]])('rejects empty input %p before enqueueing', invalid => {
@@ -184,10 +198,11 @@ test('an authentication error followed by close settles connect once', () => {
   expect(client.socket).toBeNull();
 });
 
-test.each(['useTLS', 'enableTLS'])('%s selects verified TLS', option => {
+test('useTLS selects verified TLS and waits for a verified connection before authentication', () => {
   const socket = fakeSocket();
   const connect = vi.spyOn(tls, 'connect').mockReturnValue(socket);
-  const client = new ChiliConnection({ port: 1800, host: 'db.example', [option]: true });
+  const client = new ChiliConnection({ port: 1800, host: 'db.example', useTLS: true });
+  expect(client.useTLS).toBe(true);
   const done = vi.fn();
   client.connect(done);
   expect(connect).toHaveBeenCalledWith({
@@ -199,10 +214,100 @@ test.each(['useTLS', 'enableTLS'])('%s selects verified TLS', option => {
   expect(done.mock.calls).toEqual([[error]]);
 });
 
+test.each([{}, { useTLS: false }])('plain TCP is available with %o', options => {
+  const socket = fakeSocket();
+  const connect = vi.spyOn(net, 'connect').mockReturnValue(socket);
+  const client = new ChiliConnection({ port: 1800, ...options });
+  client.connect(vi.fn());
+  expect(client.useTLS).toBe(false);
+  expect(connect).toHaveBeenCalledWith(1800, 'localhost', expect.any(Function));
+});
+
+test.each([{ useTls: true }, { tls: true }, { useTLS: 'false' }, { useTLS: null }])(
+  'rejects invalid TLS options before connecting with %o', options => {
+    expect(() => new ChiliConnection({ port: 1800, ...options })).toThrow(/useTLS/);
+  }
+);
+
+test.each([
+  [undefined], [''], [[]], [['+', 1, undefined]], [['show', { missing: undefined }]],
+  [['show', new Date(NaN)]], [['show', 0x8000000000000000n]],
+])('invalid queries fail locally without disturbing an outstanding reply (%p)', invalid => {
+  const { client, socket } = connected();
+  const reply = vi.fn();
+  const badSync = vi.fn();
+  const badAsync = vi.fn();
+  client.sync('42', reply);
+  socket.write.mockClear();
+  client.sync(invalid, badSync);
+  client.asyn(invalid, badAsync);
+  expect(badSync.mock.calls).toEqual([[expect.any(Error), null]]);
+  expect(badAsync.mock.calls).toEqual([[expect.any(Error)]]);
+  expect(() => client.asyn(invalid)).toThrow();
+  expect(socket.write).not.toHaveBeenCalled();
+  socket.emit('data', frame(42));
+  expect(reply.mock.calls).toEqual([[null, 42]]);
+});
+
+test('invalid callbacks fail before changing the connection or sending bytes', () => {
+  const { client, socket } = connected();
+  expect(() => client.connect()).toThrow(TypeError);
+  expect(() => client.sync('42')).toThrow(TypeError);
+  expect(() => client.asyn('42', true)).toThrow(TypeError);
+  expect(socket.destroy).not.toHaveBeenCalled();
+  expect(socket.write).not.toHaveBeenCalled();
+});
+
 test('socket timeout is specified in milliseconds', () => {
   const { socket } = connected({ socketTimeout: 1500 });
   expect(socket.setTimeout).toHaveBeenCalledWith(1500);
   expect(() => connected({ socketTimeout: true })).toThrow(TypeError);
+});
+
+test('a silent authentication handshake times out exactly once', () => {
+  const socket = fakeSocket();
+  const connect = vi.spyOn(net, 'connect').mockReturnValue(socket);
+  const client = new ChiliConnection({ port: 1800, socketTimeout: 500 });
+  const done = vi.fn();
+  client.connect(done);
+  connect.mock.calls[0].at(-1)();
+  socket.emit('timeout');
+  socket.emit('close', false);
+  expect(done.mock.calls).toEqual([[expect.objectContaining({ code: 'ETIMEDOUT' })]]);
+  expect(socket.destroy).toHaveBeenCalledTimes(1);
+  expect(client.socket).toBeNull();
+});
+
+test('after login the timeout only emits an idle event', () => {
+  const socket = fakeSocket();
+  const connect = vi.spyOn(net, 'connect').mockReturnValue(socket);
+  const client = new ChiliConnection({ port: 1800, socketTimeout: 500 });
+  const done = vi.fn();
+  const idle = vi.fn();
+  client.on('timeout', idle);
+  client.connect(done);
+  connect.mock.calls[0].at(-1)();
+  socket.emit('data', Buffer.from([9]));
+  socket.emit('timeout');
+  expect(idle).toHaveBeenCalledTimes(1);
+  expect(done.mock.calls).toEqual([[null]]);
+  expect(socket.destroy).not.toHaveBeenCalled();
+});
+
+test('closing during login cancels the pending connection even if auth data arrives late', () => {
+  const socket = fakeSocket();
+  const connect = vi.spyOn(net, 'connect').mockReturnValue(socket);
+  const client = new ChiliConnection({ port: 1800 });
+  const done = vi.fn();
+  const closed = vi.fn();
+  client.connect(done);
+  connect.mock.calls[0].at(-1)();
+  client.close(closed);
+  socket.emit('data', Buffer.from([9]));
+  socket.emit('close', false);
+  expect(done.mock.calls).toEqual([[new Error('LOST_CONNECTION')]]);
+  expect(closed).toHaveBeenCalledTimes(1);
+  expect(client.socket).toBeNull();
 });
 
 test('close waits for blocked writes and rejects further requests', () => {

@@ -193,6 +193,13 @@ test('deserialize datetime', () => {
   expect(d(header + '00743b9e83010000')).toStrictEqual(new Date('2022-10-03T14:24:00.000Z'));
 });
 
+test('dateToMillisecond decodes signed days and millisecond datetimes', () => {
+  const date = Buffer.from('01000000000000000800000000000000fa000000ffffffff', 'hex');
+  expect(IPC.deserialize(date, false, false, true)).toBe(-86400000);
+  const datetimes = Buffer.from(s([new Date(-1), new Date(0), new Date(123), null]), 'hex');
+  expect(IPC.deserialize(datetimes, true, true, true)).toStrictEqual([-1, 0, 123, null]);
+});
+
 test('deserialize duration', () => {
   const header = '0100000000000000' + '1000000000000000' + 'f600000000000000';
   expect(d(header + '98abebe4ccecffff')).toStrictEqual('-0D05:51:50.218577000');
@@ -224,6 +231,19 @@ test('deserialize/serialize dict', () => {
   ]);
   expect(s(map)).toBe(msg);
   expect(d(msg)).toStrictEqual(map);
+});
+
+test('nested dictionaries round-trip from an unaligned frame', () => {
+  const value = new Map([['名称', ['猫', new Map([['price', 42]])]], ['empty', []]]);
+  const bytes = Buffer.from(s(value), 'hex');
+  const unaligned = Buffer.concat([Buffer.alloc(1), bytes]).subarray(1);
+  expect(IPC.deserialize(unaligned)).toStrictEqual(value);
+});
+
+test('rejects unsupported list items and non-string dictionary keys', () => {
+  expect(() => IPC.serialize([1, undefined])).toThrow(TypeError);
+  expect(() => IPC.serialize({ f: () => {} })).toThrow(TypeError);
+  expect(() => IPC.serialize(new Map([[123, 'value']]))).toThrow(/keys must be strings/);
 });
 
 test('deserialize fn', () => {
@@ -409,6 +429,26 @@ function series64(type, values) {
   values.forEach((value, i) => msg.writeBigUInt64LE(BigInt.asUintN(64, value), 40 + i * 8));
   return msg;
 }
+
+test('date and datetime series default to Dates and support Unix milliseconds', () => {
+  const days = Buffer.from(
+    '01000000000000002800000000000000' +
+    '060000000000000018000000000000000300000000000000' +
+    'ffffffff000000000100000000000000', 'hex');
+  const times = series64(8, [-1n, 0n, 123n]);
+  for (const [frame, ms] of [[days, [-86400000, 0, 86400000]], [times, [-1, 0, 123]]]) {
+    expect(IPC.deserialize(frame)).toStrictEqual(ms.map(n => new Date(n)));
+    expect(IPC.deserialize(frame, true, true, true)).toStrictEqual(ms);
+  }
+});
+
+test('dateToMillisecond leaves timestamp precision and format unchanged', () => {
+  const atom = Buffer.from(s(1n), 'hex');
+  atom[16] = 247;
+  expect(IPC.deserialize(atom, false, false, true)).toStrictEqual(new Date(0));
+  expect(IPC.deserialize(series64(9, [1n]), false, true, true))
+    .toStrictEqual(['1970-01-01T00:00:00.000000001']);
+});
 
 test('u64 series preserves values above the signed range', () => {
   const values = [0n, 0x8000000000000000n, 0xffffffffffffffffn];

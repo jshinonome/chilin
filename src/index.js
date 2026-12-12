@@ -4,6 +4,7 @@ import { EventEmitter } from 'events';
 import net from 'net';
 import tls from 'tls';
 import IPC from './ipc';
+import { convertTable } from './rows';
 import { encodeMessage, FrameReader, WriteQueue } from './transport';
 
 /**
@@ -16,6 +17,23 @@ import { encodeMessage, FrameReader, WriteQueue } from './transport';
  * @param {Error|null} err
  * @param {any} res
  */
+
+/**
+ * @typedef {Object} TableToRowsOptions
+ * @property {boolean} [useBigInt] Keep signed and unsigned 64-bit integers as bigint.
+ * @property {boolean} [includeNanosecond] Format timestamps with nine fractional digits.
+ * @property {boolean} [dateToMillisecond] Return dates and datetimes as Unix milliseconds.
+ */
+
+/**
+ * Convert an Arrow table to plain JavaScript row objects.
+ * @param {import('apache-arrow').Table} table
+ * @param {TableToRowsOptions} [options]
+ * @returns {Array<Record<string, unknown>>}
+ */
+export function tableToRows(table, options = {}) {
+  return convertTable(table, options);
+}
 
 export class ChiliConnection extends EventEmitter {
   /** @private */
@@ -33,14 +51,22 @@ export class ChiliConnection extends EventEmitter {
    * @param {string} [socketArgs.password]
    * @param {boolean} [socketArgs.useBigInt]
    * @param {boolean} [socketArgs.useTLS]
-   * @param {boolean} [socketArgs.enableTLS] Alias for useTLS.
-   * @param {number} [socketArgs.socketTimeout] Idle timeout in milliseconds, or 0 to disable.
+   * @param {number} [socketArgs.socketTimeout] Idle timeout during setup and after login, in milliseconds. Zero disables it.
    * @param {boolean} [socketArgs.socketNoDelay]
    * @param {boolean} [socketArgs.includeNanosecond]
-   * @param {boolean} [socketArgs.dateToMillisecond]
+   * @param {boolean} [socketArgs.dateToMillisecond] Decode dates and datetimes as Unix milliseconds.
    */
   constructor(socketArgs) {
     super();
+    // Reject misspelled or obsolete TLS flags before opening a plaintext socket.
+    for (const key of Object.keys(socketArgs)) {
+      if (key !== 'useTLS' && /tls$/i.test(key)) {
+        throw new TypeError(`Unknown TLS option "${key}". Use useTLS instead.`);
+      }
+    }
+    if (socketArgs.useTLS !== undefined && typeof socketArgs.useTLS !== 'boolean') {
+      throw new TypeError('useTLS must be a boolean');
+    }
     this.socketArgs = socketArgs;
     this.host = socketArgs.host ?? 'localhost';
     this.port = socketArgs.port;
@@ -56,9 +82,18 @@ export class ChiliConnection extends EventEmitter {
       throw new TypeError('socketTimeout must be a non-negative number of milliseconds');
     }
     this.socketNoDelay = socketArgs.socketNoDelay ?? true;
-    this.enableTLS = socketArgs.useTLS ?? socketArgs.enableTLS ?? false;
+    this.useTLS = socketArgs.useTLS ?? false;
     this.includeNanosecond = socketArgs.includeNanosecond ?? false;
     this.dateToMillisecond = socketArgs.dateToMillisecond ?? false;
+  }
+
+  /**
+   * Convert an Arrow table using this connection's decoding options.
+   * @param {import('apache-arrow').Table} table
+   * @returns {Array<Record<string, unknown>>}
+   */
+  tableToRows(table) {
+    return tableToRows(table, this);
   }
 
   setSocket(socket) {
@@ -112,23 +147,30 @@ export class ChiliConnection extends EventEmitter {
 
   /** @param {errorHandler} callback */
   connect(callback) {
+    if (typeof callback !== 'function') throw new TypeError('connect requires a callback');
     if (this.user === '') this.user = process.env.USER ?? '';
     const previous = this.socket ?? this.connectingSocket;
     const { host, port } = this;
     const onConnect = () => {
       if (socket === this.connectingSocket) this.auth(socket, finish);
     };
-    const socket = this.enableTLS
+    const socket = this.useTLS
       ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: true }, onConnect)
       : net.connect(port, host, onConnect);
 
     let settled = false;
     const onClose = () => finish(new Error('ERR_CONNECTION_CLOSED - Wrong Credentials?'));
+    const onTimeout = () => {
+      const error = new Error('Connection timed out during setup');
+      error.code = 'ETIMEDOUT';
+      finish(error);
+    };
     const finish = err => {
       if (settled) return;
       settled = true;
       socket.removeListener('close', onClose);
       socket.removeListener('error', finish);
+      socket.removeListener('timeout', onTimeout);
       if (socket !== this.connectingSocket) {
         err = new Error('LOST_CONNECTION');
       } else {
@@ -140,6 +182,7 @@ export class ChiliConnection extends EventEmitter {
     };
     socket.once('error', finish);
     socket.once('close', onClose);
+    if (this.socketTimeout) socket.setTimeout(this.socketTimeout, onTimeout);
     this.connectingSocket = socket;
     this.socket = null;
     this.writer = null;
@@ -158,8 +201,12 @@ export class ChiliConnection extends EventEmitter {
       return;
     }
     if (callback) socket.once('close', () => callback());
-    if (this.writer) this.writer.end();
-    else socket.destroy();
+    if (this.writer) {
+      this.writer.end();
+    } else {
+      this.connectingSocket = null;
+      socket.destroy();
+    }
   }
 
   /** @private */
@@ -183,7 +230,7 @@ export class ChiliConnection extends EventEmitter {
       let result;
       let error = null;
       try {
-        result = IPC.deserialize(frame, this.useBigInt, this.includeNanosecond);
+        result = IPC.deserialize(frame, this.useBigInt, this.includeNanosecond, this.dateToMillisecond);
         if (result instanceof Error) error = result;
       } catch (err) {
         error = err;
@@ -197,26 +244,38 @@ export class ChiliConnection extends EventEmitter {
     });
   }
 
+  /** @private */
+  sendQuery(param, type, callback) {
+    const expectsReply = type === 1;
+    if ((expectsReply || callback !== undefined) && typeof callback !== 'function') {
+      throw new TypeError('Expected a callback function');
+    }
+
+    let writer, parts;
+    try {
+      if ((!Array.isArray(param) && typeof param !== 'string') || !param.length) {
+        throw new TypeError('Expected a non-empty query or function call');
+      }
+      writer = this.getWriter();
+      if (!writer) throw new Error('LOST_CONNECTION');
+      parts = encodeMessage(IPC.serialize(param), type);
+    } catch (error) {
+      if (!callback) throw error;
+      if (expectsReply) callback(error, null);
+      else callback(error);
+      return;
+    }
+
+    if (expectsReply) this.callbacks.push(callback);
+    writer.send(parts, expectsReply ? undefined : callback);
+  }
+
   /**
    * @param {string|Array} param
    * @param {queryHandler} callback
    */
   sync(param, callback) {
-    if (typeof callback !== 'function') {
-      throw new Error('Expecting a callback function as last param');
-    }
-    if ((!Array.isArray(param) && typeof param !== 'string') || !param.length) {
-      callback(new TypeError('Expected a non-empty query or function call'), null);
-      return;
-    }
-    const writer = this.getWriter();
-    if (!writer) {
-      callback(new Error('LOST_CONNECTION'), null);
-      return;
-    }
-    const parts = encodeMessage(IPC.serialize(param), 1);
-    this.callbacks.push(callback);
-    writer.send(parts);
+    this.sendQuery(param, 1, callback);
   }
 
   /**
@@ -224,13 +283,6 @@ export class ChiliConnection extends EventEmitter {
    * @param {errorHandler} [callback]
    */
   asyn(param, callback) {
-    const writer = this.getWriter();
-    if (!writer) {
-      const error = new Error('LOST_CONNECTION');
-      if (callback) callback(error);
-      else throw error;
-      return;
-    }
-    writer.send(encodeMessage(IPC.serialize(param), 0), callback);
+    this.sendQuery(param, 0, callback);
   }
 }

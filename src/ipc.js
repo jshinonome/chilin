@@ -8,7 +8,7 @@ const PADDING = [[], [0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0],
  * @param {BigInt} ns
  * @returns {string}
  */
-function bigintToDuration(ns) {
+export function bigintToDuration(ns) {
   const sign = ns < 0n ? '-' : '';
   if (ns < 0n) {
     ns = -1n * ns;
@@ -27,7 +27,7 @@ function bigintToDuration(ns) {
  * @param {BigInt} ns
  * @returns {string}
  */
-function bigIntToTime(ns) {
+export function bigIntToTime(ns) {
   let hh, mm, ss, SSS;
   const seconds = ns / 1000000000n;
   hh = seconds / 3600n;
@@ -37,7 +37,7 @@ function bigIntToTime(ns) {
   return [hh, mm, ss].map(val => String(val).padStart(2, '0')).join(':') + '.' + String(SSS).padStart(9, '0');
 }
 
-function timestampFromNs(ns, includeNanosecond) {
+export function timestampFromNs(ns, includeNanosecond) {
   // BigInt division truncates toward zero. Use the millisecond containing ns.
   const remainder = (ns % 1000000n + 1000000n) % 1000000n;
   const date = new Date(Number((ns - remainder) / 1000000n));
@@ -50,10 +50,12 @@ function timestampFromNs(ns, includeNanosecond) {
  * @param {Buffer} buffer
  * @param {boolean} useBigInt
  * @param {boolean} includeNanosecond
+ * @param {boolean} dateToMillisecond
  * @returns {any}
  */
-function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
+function deserialize(buffer, useBigInt = false, includeNanosecond = false, dateToMillisecond = false) {
   let offset = 16;
+  const decodeDate = ms => dateToMillisecond ? ms : new Date(ms);
   const read = () => {
     let cType = buffer[offset];
     offset += 4;
@@ -82,7 +84,7 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
         if (cType === 252) {
           return i32;
         } else {
-          return new Date(i32 * MS_PER_DAY);
+          return decodeDate(i32 * MS_PER_DAY);
         }
       }
       case 251:
@@ -98,7 +100,7 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
         } else if (cType === 249) {
           return bigIntToTime(bigI64);
         } else if (cType === 248) {
-          return new Date(Number(bigI64));
+          return decodeDate(Number(bigI64));
         } else if (cType === 247) {
           return timestampFromNs(bigI64, includeNanosecond);
         } else {
@@ -208,7 +210,7 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
         offset += 8;
         let arr = new Array(length);
         if (cType === 6) {
-          for (let i = 0; i < length; i++) arr[i] = new Date(buffer.readInt32LE(offset + i * 4) * MS_PER_DAY);
+          for (let i = 0; i < length; i++) arr[i] = decodeDate(buffer.readInt32LE(offset + i * 4) * MS_PER_DAY);
         } else if (cType === 17) {
           for (let i = 0; i < length; i++) arr[i] = buffer.readUInt32LE(offset + i * 4);
         } else {
@@ -238,7 +240,7 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
           } else if (cType === 7) {
             arr[i] = bigIntToTime(val);
           } else if (cType === 8) {
-            arr[i] = new Date(Number(val));
+            arr[i] = decodeDate(Number(val));
           } else if (cType === 9) {
             arr[i] = timestampFromNs(val, includeNanosecond);
           } else {
@@ -317,23 +319,21 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
         if (dictLen === 0) {
           return map;
         }
-        // let _len = Number(buffer.readBigUInt64LE(offset));
+        // Skip the combined key and value byte length.
         offset += 8;
-        let keyLen = Number(buffer.readBigUInt64LE(offset));
+        const keyLen = Number(buffer.readBigUInt64LE(offset));
         offset += 8;
 
-        let offsets = new Uint32Array(buffer.buffer, buffer.byteOffset + offset, dictLen);
-        let keys = buffer.subarray(offset + 4 * dictLen, offset + keyLen);
+        const offsetsStart = offset;
+        const keys = buffer.subarray(offset + 4 * dictLen, offset + keyLen);
         offset += keyLen + PADDING[keyLen % 8].length;
 
-        // let valueLen = Number(buffer.readBigUInt64LE(offset));
+        // The values are decoded recursively below.
         offset += 8;
-        // let values = buffer.subarray(offset, offset + valueLen);
-        // offset += valueLen + PADDING[valueLen % 8].length;
 
         let prevOffset = 0;
         for (let i = 0; i < dictLen; i++) {
-          let currentOffset = offsets[i];
+          const currentOffset = buffer.readUInt32LE(offsetsStart + 4 * i);
           let key = keys.subarray(prevOffset, currentOffset).toString('utf8');
           prevOffset = currentOffset;
           let value = read();
@@ -342,16 +342,8 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
 
         return map;
       }
-      case 92: {
-        offset += 4;
-        let byteLen = Number(buffer.readBigUInt64LE(offset));
-        offset += 8;
-        const reader = RecordBatchStreamReader.from(buffer.subarray(offset, offset + byteLen));
-        const table = new Table(reader.readAll());
-        offset += byteLen;
-        return table;
-      }
-      // one column table
+      // Dataframe or one-column table.
+      case 92:
       case 93: {
         offset += 4;
         let byteLen = Number(buffer.readBigUInt64LE(offset));
@@ -375,7 +367,7 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
  * @returns {Array<Buffer>}
  */
 function serialize(obj) {
-  let buffers = [];
+  const buffers = [];
   if (obj instanceof Table) {
     const tableBuf = tableToIPC(obj, 'stream');
     let header = Buffer.alloc(16);
@@ -389,19 +381,19 @@ function serialize(obj) {
     buffer.writeUInt8(248, 0);
     buffer.writeBigInt64LE(int64, 8);
     buffers.push(buffer);
-  } else if (obj instanceof Array) {
-    let arrayBuffers = [];
-    for (let item of obj) {
-      let itemBuffers = serialize(item);
-      arrayBuffers = arrayBuffers.concat(itemBuffers);
-    }
-    let header = Buffer.alloc(16);
+  } else if (Array.isArray(obj)) {
+    const header = Buffer.alloc(16);
     header.writeUInt8(90, 0);
     header.writeUInt32LE(obj.length, 4);
-    let length = arrayBuffers.reduce((acc, curr) => acc + curr.length, 0);
-    header.writeBigUInt64LE(BigInt(length), 8);
     buffers.push(header);
-    buffers = buffers.concat(arrayBuffers);
+    let length = 0;
+    for (const item of obj) {
+      for (const part of serialize(item)) {
+        buffers.push(part);
+        length += part.length;
+      }
+    }
+    header.writeBigUInt64LE(BigInt(length), 8);
   } else if (obj === null) {
     let buffer = Buffer.alloc(8);
     return [buffer];
@@ -451,11 +443,14 @@ function serialize(obj) {
           header.writeUInt8(91, 0);
           header.writeUInt32LE(entries.length, 4);
           let keysLength = entries.length * 4 + entries.reduce((acc, curr) => {
+            if (typeof curr[0] !== 'string') throw new TypeError('Dictionary keys must be strings');
             return acc + Buffer.byteLength(curr[0], 'utf8');
           }, 0);
           keysLength = keysLength + PADDING[keysLength % 8].length;
           let keysBuffer = Buffer.alloc(keysLength);
-          let valueBuffers = [];
+          const valueLengthBuf = Buffer.alloc(8);
+          buffers.push(header, keysBuffer, valueLengthBuf);
+          let valuesLength = 0;
           let bytesOffset = entries.length * 4;
           let prevOffset = 0;
           for (let [index, [key, value]] of entries.entries()) {
@@ -464,21 +459,19 @@ function serialize(obj) {
             keysBuffer.writeUint32LE(prevOffset, index * 4);
             keysBuffer.write(key, bytesOffset);
             bytesOffset += keyLength;
-            valueBuffers = valueBuffers.concat(serialize(value));
+            for (const part of serialize(value)) {
+              buffers.push(part);
+              valuesLength += part.length;
+            }
           }
-          let valuesLength = valueBuffers.reduce((acc, curr) => {
-            return acc + curr.length;
-          }, 0);
           header.writeBigUInt64LE(BigInt(keysLength + valuesLength), 8);
           header.writeBigUInt64LE(BigInt(keysLength), 16);
-          buffers.push(header);
-          buffers.push(keysBuffer);
-          let valueLengthBuf = Buffer.alloc(8);
           valueLengthBuf.writeBigUInt64LE(BigInt(valuesLength), 0);
-          buffers.push(valueLengthBuf);
-          buffers = buffers.concat(valueBuffers);
         }
+        break;
       }
+      default:
+        throw new TypeError(`Cannot serialize a value of type ${typeof obj}`);
     }
   }
   return buffers;

@@ -20,9 +20,9 @@ chili.connect((err) => {
 
 ### Connect to a TLS-protected chili Process
 
-Set `useTLS` to enable TLS with certificate and hostname verification. The
-legacy option `enableTLS` is also supported. If both are provided, `useTLS`
-takes precedence. Use a hostname that matches the server certificate.
+Set `useTLS: true` and use a hostname that matches the server certificate.
+The client verifies the certificate and hostname. Plain TCP is the default.
+The constructor rejects unrecognized TLS flags and non-boolean `useTLS` values.
 
 ```javascript
 const { ChiliConnection } = require("chilin");
@@ -54,6 +54,8 @@ chili.connect((err) => {
 
 Run queries after `connect` succeeds. Each `sync` callback receives
 `(err, result)`. A server error or an empty query calls it with `(err, null)`.
+Both query methods reject empty input and unsupported arguments before sending
+any bytes. Use `null` for missing values. Dictionary keys must be strings.
 
 ```javascript
 chili.sync("sum(range(10))", (err, res) => {
@@ -74,6 +76,10 @@ chili.sync(["+", 3, 8], (err, res) => {
 ```
 
 ### Send an Async Query
+
+The optional `asyn` callback reports local validation and write errors.
+Without a callback, invalid input throws. A successful write does not confirm
+that the server executed the query.
 
 ```javascript
 chili.asyn("show(99)", (err) => {
@@ -112,16 +118,17 @@ chili.close(() => {
 });
 ```
 
-The optional `socketTimeout` connection setting is an idle timeout in
-milliseconds. The default of `0` disables it. Listen for the `timeout` event
-and call `close()` if you want to disconnect an idle client.
+The optional `socketTimeout` sets the idle timeout in milliseconds. The default
+of `0` disables it. During connection setup, a timeout closes the socket and
+passes an error with code `ETIMEDOUT` to the `connect` callback. After login,
+the client emits `timeout` and stays connected until you call `close()`.
 
 ## Development
 
 The development tools were tested with Node.js 26. Run `npm install` to install them.
 
 - `npm run lint` checks the source, tests, and configuration with ESLint.
-- `npm test` runs the codec and connection unit tests with Vitest.
+- `npm test` runs the codec, connection, and table conversion tests with Vitest.
 - `npm run integration` starts a temporary local `chili` process and tests
   live queries. Install the latest runtime in a Python virtual environment with
   `python -m pip install --upgrade chili-pie`. The suite passed with `chili-pie`
@@ -133,7 +140,12 @@ The development tools were tested with Node.js 26. Run `npm install` to install 
 
 ### Deserialization
 
-Deserialization of i64/u64 and timestamp can be controlled by ChiliConnection arguments `useBigInt` and `includeNanosecond`.
+By default, `ChiliConnection` decodes `date` and `datetime` as JavaScript `Date`
+objects. Set `dateToMillisecond: true` to receive numbers in milliseconds since
+1970-01-01 00:00:00 UTC. For example, 1970-01-02 at midnight UTC becomes
+`86400000`. This applies to individual values and series.
+
+`includeNanosecond` controls timestamps separately. `useBigInt` controls i64 and u64 values.
 
 #### Atom
 
@@ -148,9 +160,9 @@ Deserialization of i64/u64 and timestamp can be controlled by ChiliConnection ar
 | f64        | Number                                             |
 | string     | String                                             |
 | symbol     | String                                             |
-| date       | Date                                               |
+| date       | Number if dateToMillisecond is true, otherwise Date |
 | time       | String                                             |
-| datetime   | Date                                               |
+| datetime   | Number if dateToMillisecond is true, otherwise Date |
 | timestamp  | if includeNanosecond is true then String else Date |
 | duration   | String                                             |
 | function   | String                                             |
@@ -170,9 +182,9 @@ Deserialization of i64/u64 and timestamp can be controlled by ChiliConnection ar
 | u64         | if useBigInt is true then bigint[] else number[]       |
 | f32         | number[]                                               |
 | f64         | number[]                                               |
-| date        | Date[]                                                 |
+| date        | number[] if dateToMillisecond is true, otherwise Date[] |
 | time        | string[]                                               |
-| datetime    | Date[]                                                 |
+| datetime    | number[] if dateToMillisecond is true, otherwise Date[] |
 | timestamp   | if includeNanosecond is true then string[] else Date[] |
 | duration    | string[]                                               |
 | string      | string[]                                               |
@@ -185,6 +197,43 @@ Deserialization of i64/u64 and timestamp can be controlled by ChiliConnection ar
 | list       | Array           |
 | dict       | Map             |
 | dataframe  | Table           |
+
+#### Convert an Arrow table to rows
+
+Dataframe queries and subscription updates return an Apache Arrow `Table`.
+Call `chili.tableToRows(table)` to get an array of plain objects using the
+connection's `useBigInt`, `dateToMillisecond`, and `includeNanosecond` settings.
+The original table stays unchanged.
+
+```javascript
+chili.sync("([]id:1 2, day:1970.01.01 1970.01.02)", (err, table) => {
+  if (err) throw err;
+  const rows = chili.tableToRows(table);
+  console.log(rows[0]); // { id: 1, day: 1970-01-01T00:00:00.000Z }
+});
+```
+
+To choose settings for a single conversion, use the standalone helper.
+All three options default to `false`.
+
+```javascript
+const { tableToRows } = require("chilin");
+const rows = tableToRows(table, {
+  useBigInt: true,
+  dateToMillisecond: true,
+  includeNanosecond: true,
+});
+```
+
+- Enable `useBigInt` to preserve 64-bit integers outside JavaScript's safe
+  integer range. Converting them to `number` can round them.
+- `dateToMillisecond` applies to dates and second or millisecond datetimes.
+  Microsecond and nanosecond timestamps become `Date` objects by default.
+  Enable `includeNanosecond` to keep all nine fractional digits in a UTC
+  string such as `2024-01-01T00:00:00.123456789`.
+- Lists become arrays, structs become plain objects, and maps become `Map`
+  instances. Conversion applies recursively and preserves `null` values.
+  Decimals become exact strings. Duplicate field names raise a `TypeError`.
 
 ### Serialization
 
