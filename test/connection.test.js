@@ -1,19 +1,20 @@
 import { EventEmitter } from 'events';
 import net from 'net';
 import tls from 'tls';
+import { afterEach, expect, test, vi } from 'vitest';
 import { ChiliConnection } from '../src/index';
 import IPC from '../src/ipc';
 
 function fakeSocket() {
   const socket = new EventEmitter();
-  socket.setNoDelay = jest.fn();
-  socket.setTimeout = jest.fn();
-  socket.write = jest.fn((part, callback) => {
+  socket.setNoDelay = vi.fn();
+  socket.setTimeout = vi.fn();
+  socket.write = vi.fn((part, callback) => {
     if (callback) callback(null);
     return true;
   });
-  socket.end = jest.fn();
-  socket.destroy = jest.fn(() => { socket.destroyed = true; });
+  socket.end = vi.fn();
+  socket.destroy = vi.fn(() => { socket.destroyed = true; });
   return socket;
 }
 
@@ -33,13 +34,13 @@ function frame(value, type = 2) {
   return Buffer.concat([header, payload]);
 }
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => vi.restoreAllMocks());
 
 test('a reply can split at any header or body byte', () => {
   const { client, socket } = connected();
   const data = frame(42);
   for (let i = 1; i < data.length; i++) {
-    const reply = jest.fn();
+    const reply = vi.fn();
     client.sync('42', reply);
     socket.emit('data', data.subarray(0, i));
     expect(reply).not.toHaveBeenCalled();
@@ -50,7 +51,7 @@ test('a reply can split at any header or body byte', () => {
 
 test('drains all complete replies and keeps a partial trailing header', () => {
   const { client, socket } = connected();
-  const reply = jest.fn();
+  const reply = vi.fn();
   for (let n = 1; n <= 4; n++) client.sync(String(n), reply);
   const data = Buffer.concat([1, 2, 3, 4].map(n => frame(n)));
   socket.emit('data', data.subarray(0, 21));
@@ -62,8 +63,8 @@ test('drains all complete replies and keeps a partial trailing header', () => {
 
 test('interleaved updates, requests and replies keep their own handlers', () => {
   const { client, socket } = connected();
-  const upd = jest.fn();
-  const reply = jest.fn();
+  const upd = vi.fn();
+  const reply = vi.fn();
   client.on('upd', upd);
   client.sync('42', reply);
   const row = new Map([['price', 123]]);
@@ -78,7 +79,7 @@ test('interleaved updates, requests and replies keep their own handlers', () => 
 
 test('query errors use the first callback argument without consuming the next reply', () => {
   const { client, socket } = connected();
-  const reply = jest.fn();
+  const reply = vi.fn();
   client.sync('bad', reply);
   client.sync('42', reply);
   const error = frame('unknown column');
@@ -89,8 +90,8 @@ test('query errors use the first callback argument without consuming the next re
 
 test.each([[''], [[]], [null]])('rejects empty input %p before enqueueing', invalid => {
   const { client, socket } = connected();
-  const bad = jest.fn();
-  const good = jest.fn();
+  const bad = vi.fn();
+  const good = vi.fn();
   client.sync(invalid, bad);
   expect(bad.mock.calls).toEqual([[expect.any(TypeError), null]]);
   expect(socket.write).not.toHaveBeenCalled();
@@ -101,8 +102,8 @@ test.each([[''], [[]], [null]])('rejects empty input %p before enqueueing', inva
 
 test('pauses writes on backpressure and resumes in order without resending bytes', () => {
   const { client, socket } = connected();
-  const reply = jest.fn();
-  const sent = jest.fn();
+  const reply = vi.fn();
+  const sent = vi.fn();
   socket.write.mockReturnValueOnce(true).mockReturnValueOnce(false);
   client.sync(['+', 1, 2], reply);
   client.asyn('18', sent);
@@ -121,8 +122,8 @@ test('pauses writes on backpressure and resumes in order without resending bytes
 
 test('disconnect during a blocked write fails all pending callbacks once', () => {
   const { client, socket } = connected();
-  const reply = jest.fn();
-  const sent = jest.fn();
+  const reply = vi.fn();
+  const sent = vi.fn();
   socket.write.mockReturnValueOnce(false);
   client.sync('42', reply);
   client.asyn('18', sent);
@@ -133,8 +134,8 @@ test('disconnect during a blocked write fails all pending callbacks once', () =>
 
 test('a write exception after drain fails the incomplete frame and its queue', () => {
   const { client, socket } = connected();
-  const reply = jest.fn();
-  const sent = jest.fn();
+  const reply = vi.fn();
+  const sent = vi.fn();
   const error = new Error('write failed');
   socket.write.mockReturnValueOnce(false).mockImplementationOnce(() => { throw error; });
   client.sync('42', reply);
@@ -149,10 +150,10 @@ test('a write exception after drain fails the incomplete frame and its queue', (
 test('reconnect isolates partial replies, callbacks and old socket events', () => {
   const { client, socket: old } = connected();
   const next = fakeSocket();
-  const connect = jest.spyOn(net, 'connect').mockReturnValue(next);
-  const oldReply = jest.fn();
-  const newReply = jest.fn();
-  const onConnect = jest.fn();
+  const connect = vi.spyOn(net, 'connect').mockReturnValue(next);
+  const oldReply = vi.fn();
+  const newReply = vi.fn();
+  const onConnect = vi.fn();
   client.sync('42', oldReply);
   old.emit('data', frame(42).subarray(0, 24));
   client.connect(onConnect);
@@ -171,9 +172,9 @@ test('reconnect isolates partial replies, callbacks and old socket events', () =
 
 test('an authentication error followed by close settles connect once', () => {
   const socket = fakeSocket();
-  const connect = jest.spyOn(net, 'connect').mockReturnValue(socket);
+  const connect = vi.spyOn(net, 'connect').mockReturnValue(socket);
   const client = new ChiliConnection({ port: 1800 });
-  const done = jest.fn();
+  const done = vi.fn();
   client.connect(done);
   connect.mock.calls[0].at(-1)();
   const error = new Error('connection reset');
@@ -185,9 +186,9 @@ test('an authentication error followed by close settles connect once', () => {
 
 test.each(['useTLS', 'enableTLS'])('%s selects verified TLS', option => {
   const socket = fakeSocket();
-  const connect = jest.spyOn(tls, 'connect').mockReturnValue(socket);
+  const connect = vi.spyOn(tls, 'connect').mockReturnValue(socket);
   const client = new ChiliConnection({ port: 1800, host: 'db.example', [option]: true });
-  const done = jest.fn();
+  const done = vi.fn();
   client.connect(done);
   expect(connect).toHaveBeenCalledWith({
     host: 'db.example', port: 1800, servername: 'db.example', rejectUnauthorized: true,
@@ -206,9 +207,9 @@ test('socket timeout is specified in milliseconds', () => {
 
 test('close waits for blocked writes and rejects further requests', () => {
   const { client, socket } = connected();
-  const sent = jest.fn();
-  const closed = jest.fn();
-  const rejected = jest.fn();
+  const sent = vi.fn();
+  const closed = vi.fn();
+  const rejected = vi.fn();
   socket.write.mockReturnValueOnce(false);
   client.asyn('18', sent);
   client.close(closed);
@@ -225,11 +226,11 @@ test('close waits for blocked writes and rejects further requests', () => {
 test('reconnecting from a reply drops remaining frames from the old socket', () => {
   const { client, socket } = connected();
   const next = fakeSocket();
-  jest.spyOn(net, 'connect').mockReturnValue(next);
-  const update = jest.fn();
-  const pending = jest.fn();
+  vi.spyOn(net, 'connect').mockReturnValue(next);
+  const update = vi.fn();
+  const pending = vi.fn();
   client.on('upd', update);
-  client.sync('1', () => client.connect(jest.fn()));
+  client.sync('1', () => client.connect(vi.fn()));
   client.sync('2', pending);
   socket.emit('data', Buffer.concat([frame(1), frame(2), frame(['upd', 'old', 42], 0)]));
   socket.emit('close', false);
@@ -239,8 +240,8 @@ test('reconnecting from a reply drops remaining frames from the old socket', () 
 
 test('a decoding exception fails only the corresponding request', () => {
   const { client, socket } = connected();
-  const bad = jest.fn();
-  const good = jest.fn();
+  const bad = vi.fn();
+  const good = vi.fn();
   client.sync('1', bad);
   client.sync('2', good);
   const malformed = frame(null);

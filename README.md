@@ -118,12 +118,15 @@ and call `close()` if you want to disconnect an idle client.
 
 ## Development
 
-- `npm test` runs the unit tests for the codec and connection.
+The development tools were tested with Node.js 26. Run `npm install` to install them.
+
+- `npm run lint` checks the source, tests, and configuration with ESLint.
+- `npm test` runs the codec and connection unit tests with Vitest.
 - `npm run integration` starts a temporary local `chili` process and tests
   live queries. Install the latest runtime in a Python virtual environment with
   `python -m pip install --upgrade chili-pie`. The suite passed with `chili-pie`
   0.11.13. Set `CHILI_BIN` to select another path to the executable.
-- `npm run build` runs the unit tests, generates TypeScript declarations,
+- `npm run build` runs the unit tests, generates declarations with TypeScript 7,
   builds the CommonJS bundle and creates an npm tarball.
 
 ## Data Types

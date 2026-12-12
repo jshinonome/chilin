@@ -5,7 +5,7 @@
  * https://opensource.org/licenses/MIT
  */
 
-import { babel } from '@rollup/plugin-babel';
+import { transformAsync } from '@babel/core';
 import terser from '@rollup/plugin-terser';
 
 export default {
@@ -18,10 +18,16 @@ export default {
     compact: true
   },
   plugins: [
-    babel({
-      babelHelpers: 'bundled',
-      exclude: 'node_modules/**'
-    }),
+    {
+      name: 'babel',
+      transform(code, id) {
+        return transformAsync(code, {
+          filename: id,
+          caller: { name: 'rollup', supportsStaticESM: true },
+          sourceMaps: true,
+        });
+      },
+    },
     terser()
   ]
 };

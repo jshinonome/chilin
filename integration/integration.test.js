@@ -3,6 +3,7 @@ import { once } from 'events';
 import net from 'net';
 import { setTimeout as delay } from 'timers/promises';
 import { promisify } from 'util';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
 import { ChiliConnection } from '../src/index';
 
 const host = '127.0.0.1';

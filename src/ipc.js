@@ -377,7 +377,7 @@ function deserialize(buffer, useBigInt = false, includeNanosecond = false) {
 function serialize(obj) {
   let buffers = [];
   if (obj instanceof Table) {
-    const tableBuf = tableToIPC(obj, "stream");
+    const tableBuf = tableToIPC(obj, 'stream');
     let header = Buffer.alloc(16);
     header.writeUInt8(92, 0);
     header.writeBigUInt64LE(BigInt(tableBuf.length), 8);
@@ -404,7 +404,7 @@ function serialize(obj) {
     buffers = buffers.concat(arrayBuffers);
   } else if (obj === null) {
     let buffer = Buffer.alloc(8);
-    return [buffer]
+    return [buffer];
   } else {
     switch (typeof obj) {
       case 'number':
@@ -441,7 +441,7 @@ function serialize(obj) {
         return [buffer];
       }
       // treat as a dict
-      case 'object' || obj instanceof Map: {
+      case 'object': {
         let entries = obj instanceof Map ? Array.from(obj) : Object.entries(obj);
         if (entries.length === 0) {
           return [Buffer.from([91, 0, 0, 0, 0, 0, 0, 0])];

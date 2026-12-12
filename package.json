@@ -1,6 +1,6 @@
 {
   "name": "chilin",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "javascript interface for chilin",
   "keywords": [
     "chili"
@@ -12,8 +12,9 @@
     "index.d.ts"
   ],
   "scripts": {
-    "test": "jest --roots ./test",
-    "integration": "jest --testPathPatterns=integration",
+    "test": "vitest run --dir test",
+    "integration": "vitest run --dir integration",
+    "lint": "eslint src test integration rollup.config.mjs eslint.config.mjs",
     "babel": "babel src -d dist",
     "typed": "tsc",
     "clean": "rm -f index.d.ts ipc.d.ts transport.d.ts chilin.min.js",
@@ -26,20 +27,20 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@types/node": "^25.6.2",
-    "apache-arrow": "^21.1.0"
+    "@types/node": "^26.6.12",
+    "apache-arrow": "^21.2.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.0",
-    "@babel/preset-env": "^7.29.5",
-    "@rollup/plugin-babel": "^7.0.0",
-    "@rollup/plugin-terser": "^1.0.0",
-    "babel-jest": "^30.4.1",
-    "eslint": "^10.3.0",
-    "eslint-plugin-jest": "^29.15.2",
+    "@babel/cli": "^8.1.7",
+    "@babel/core": "^8.1.7",
+    "@babel/preset-env": "^8.1.5",
+    "@eslint/js": "^10.0.1",
+    "@rollup/plugin-terser": "^1.1.0",
+    "eslint": "^10.17.0",
     "esm": "^3.2.25",
-    "jest": "^30.4.1",
-    "rollup": "^4.60.3",
-    "typescript": "^6.0.3"
+    "globals": "^17.15.0",
+    "rollup": "^4.70.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }

@@ -18,6 +18,13 @@ import { encodeMessage, FrameReader, WriteQueue } from './transport';
  */
 
 export class ChiliConnection extends EventEmitter {
+  /** @private */
+  connectingSocket = null;
+  /** @private */
+  reader = new FrameReader();
+  /** @private */
+  writer = null;
+
   /**
    * @param {Object} socketArgs
    * @param {string} [socketArgs.host]
@@ -42,12 +49,6 @@ export class ChiliConnection extends EventEmitter {
     this.useBigInt = socketArgs.useBigInt ?? false;
     /** @type {net.Socket|tls.TLSSocket|null} */
     this.socket = null;
-    /** @private */
-    this.connectingSocket = null;
-    /** @private */
-    this.reader = new FrameReader();
-    /** @private */
-    this.writer = null;
     /** @type {queryHandler[]} */
     this.callbacks = [];
     this.socketTimeout = socketArgs.socketTimeout ?? 0;
@@ -149,7 +150,7 @@ export class ChiliConnection extends EventEmitter {
     }
   }
 
-  /** @param {function()} [callback] */
+  /** @param {() => void} [callback] */
   close(callback) {
     const socket = this.socket ?? this.connectingSocket;
     if (!socket) {
